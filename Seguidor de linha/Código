@@ -1,1 +1,63 @@
+#include <AFMotor.h>
 
+AF_DCMotor motorEsq(1);
+AF_DCMotor motorDir(2);
+
+const int sensorEsq = A0;
+const int sensorDir = A1;
+
+const int velocidadeReta = 110;
+const int velocidadeCurva = 140;
+const unsigned long tempoFimLinha = 600;
+
+const bool linhaPretaEhHigh = true;   // ajuste conforme o teste 1
+
+unsigned long ultimoVisto = 0;
+bool parado = false;
+
+void setup() {
+  pinMode(sensorEsq, INPUT);
+  pinMode(sensorDir, INPUT);
+  ultimoVisto = millis();
+}
+
+bool naLinha(int pino) {
+  bool leitura = digitalRead(pino);
+  return linhaPretaEhHigh ? leitura : !leitura;
+}
+
+void mover(int velEsq, int velDir) {
+  motorEsq.setSpeed(abs(velEsq));
+  motorDir.setSpeed(abs(velDir));
+  motorEsq.run(velEsq == 0 ? RELEASE : (velEsq > 0 ? FORWARD : BACKWARD));
+  motorDir.run(velDir == 0 ? RELEASE : (velDir > 0 ? FORWARD : BACKWARD));
+}
+
+void loop() {
+  if (parado) {
+    mover(0, 0);
+    return;
+  }
+
+  bool esq = naLinha(sensorEsq);
+  bool dir = naLinha(sensorDir);
+
+  if (esq || dir) ultimoVisto = millis();
+
+  if (esq && !dir) {
+    mover(-velocidadeCurva, velocidadeCurva);   // gira para a esquerda
+  }
+  else if (!esq && dir) {
+    mover(velocidadeCurva, -velocidadeCurva);   // gira para a direita
+  }
+  else if (!esq && !dir) {
+    if (millis() - ultimoVisto > tempoFimLinha) {
+      parado = true;
+    } else {
+      mover(velocidadeReta, velocidadeReta);
+    }
+  }
+  else {
+    mover(velocidadeReta, velocidadeReta);
+  }
+}
