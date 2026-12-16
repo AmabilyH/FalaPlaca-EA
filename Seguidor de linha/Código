@@ -33,8 +33,7 @@ void mover(int velEsq, int velDir) {
   motorDir.run(velDir == 0 ? RELEASE : (velDir > 0 ? FORWARD : BACKWARD));
 }
 
-void loop() {
-  int ultimoLado = 0;   // -1 = esquerda, +1 = direita
+int ultimoLado = 0;   // -1 = esquerda, +1 = direita
 
 void loop() {
   bool esq = naLinha(sensorEsq);
