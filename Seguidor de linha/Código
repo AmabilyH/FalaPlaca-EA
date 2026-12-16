@@ -34,30 +34,18 @@ void mover(int velEsq, int velDir) {
 }
 
 void loop() {
-  if (parado) {
-    mover(0, 0);
-    return;
-  }
+  int ultimoLado = 0;   // -1 = esquerda, +1 = direita
 
+void loop() {
   bool esq = naLinha(sensorEsq);
   bool dir = naLinha(sensorDir);
 
-  if (esq || dir) ultimoVisto = millis();
-
-  if (esq && !dir) {
-    mover(-velocidadeCurva, velocidadeCurva);   // gira para a esquerda
-  }
-  else if (!esq && dir) {
-    mover(velocidadeCurva, -velocidadeCurva);   // gira para a direita
-  }
-  else if (!esq && !dir) {
-    if (millis() - ultimoVisto > tempoFimLinha) {
-      parado = true;
-    } else {
-      mover(velocidadeReta, velocidadeReta);
-    }
-  }
-  else {
-    mover(velocidadeReta, velocidadeReta);
+  if (esq && !dir)       { ultimoLado = -1; mover(0, velocidadeCurva); }   // curva suave p/ esquerda
+  else if (!esq && dir)  { ultimoLado = +1; mover(velocidadeCurva, 0); }   // curva suave p/ direita
+  else if (esq && dir)   { mover(velocidadeReta, velocidadeReta); }        // centrado na linha
+  else {                                                                  // perdeu a linha
+    if (ultimoLado < 0)      mover(-velocidadeCurva, velocidadeCurva);    // gira para onde ela sumiu
+    else if (ultimoLado > 0) mover(velocidadeCurva, -velocidadeCurva);
+    else                     mover(velocidadeReta, velocidadeReta);
   }
 }
