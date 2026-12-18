@@ -1,50 +1,208 @@
+/*
+ * Seguidor de linha — versão robusta, a partir do código da equipe
+ * Fiação (sem mudanças): Motor Shield L293D — motor esquerdo no M1, direito no M2
+ *                        Sensor esquerdo em A3, sensor direito em A2
+ * Sensores DENTRO da linha preta: os dois no preto = centrado.
+ * LED L da placa (pino 13): acende quando algum sensor vê preto. Não precisa ligar nada.
+ *
+ * MODOS (mude a linha "#define MODO" e grave):
+ *   0 = CORRIDA
+ *   1 = TESTE DE SENSORES  — motores parados; Monitor Serial (9600) mostra PRETO/branco
+ *                            e o valor analógico de cada sensor
+ *   2 = TESTE DE MOTORES   — robô SUSPENSO; cada motor para frente e para trás
+ *   3 = TESTE DE REAÇÃO    — robô SUSPENSO; passe papel preto/branco embaixo dos sensores
+ *                            e veja se as rodas reagem para o lado certo
+ */
+
+#define MODO 0
+
 #include <AFMotor.h>
 
 AF_DCMotor motorEsq(1);
 AF_DCMotor motorDir(2);
 
-const int sensorEsq = A0;
-const int sensorDir = A1;
+const int sensorEsq = A2;
+const int sensorDir = A3;
+const int LED = 13;
 
-const int velocidadeReta = 110;
+// ===================== AJUSTES =====================
+const int velocidadeReta  = 110;
+const int velocidadeMax   = 150;   // "turbo" em reta longa (= velocidadeReta desliga o turbo)
 const int velocidadeCurva = 140;
-const unsigned long tempoFimLinha = 600;
+const int velocidadeForte = 60;    // roda de dentro PARA TRÁS na correção forte
 
-const bool linhaPretaEhHigh = true;   // ajuste conforme o teste 1
+const unsigned long tempoCorrecaoForte = 150;   // ms com um sensor fora -> correção forte
+const unsigned long tempoTurbo         = 400;   // ms centrado -> começa a acelerar
+const unsigned long tempoFimLinha      = 3000;  // ms perdido -> para (segurança)
+const unsigned long esperaLargada      = 2000;  // ms entre ligar e partir
 
+bool linhaPretaEhHigh = true;          // ajuste conforme o MODO 1
+const bool detectarPolaridade = true;  // true: descobre sozinho ao ligar (robô CENTRADO na linha)
+
+// ===================== ESTADO =====================
 unsigned long ultimoVisto = 0;
+unsigned long ultimoPretoEsq = 0;
+unsigned long ultimoPretoDir = 0;
+unsigned long inicioCorrecao = 0;
+unsigned long inicioCentrado = 0;
+unsigned long ultimoTurbo = 0;
 bool parado = false;
+int ultimoLado = 0;   // -1 = esquerda, +1 = direita
+int velocidadeAtual = velocidadeReta;
 
-void setup() {
-  pinMode(sensorEsq, INPUT);
-  pinMode(sensorDir, INPUT);
-  ultimoVisto = millis();
-}
-
-bool naLinha(int pino) {
+// ===================== SENSORES =====================
+bool lerUmaVez(int pino) {
   bool leitura = digitalRead(pino);
   return linhaPretaEhHigh ? leitura : !leitura;
 }
 
-void mover(int velEsq, int velDir) {
-  motorEsq.setSpeed(abs(velEsq));
-  motorDir.setSpeed(abs(velDir));
-  motorEsq.run(velEsq == 0 ? RELEASE : (velEsq > 0 ? FORWARD : BACKWARD));
-  motorDir.run(velDir == 0 ? RELEASE : (velDir > 0 ? FORWARD : BACKWARD));
+// Lê 3 vezes e vale a maioria (ignora ruído)
+bool naLinha(int pino) {
+  int votos = 0;
+  for (int i = 0; i < 3; i++) votos += lerUmaVez(pino);
+  return votos >= 2;
 }
 
-int ultimoLado = 0;   // -1 = esquerda, +1 = direita
+// Ao ligar com o robô centrado, os dois sensores estão no preto: o nível lido É o preto
+void descobrirPolaridade() {
+  bool e = digitalRead(sensorEsq);
+  bool d = digitalRead(sensorDir);
+  if (e == d) {
+    linhaPretaEhHigh = e;
+    Serial.print("Polaridade detectada: preto = "); Serial.println(e ? "HIGH" : "LOW");
+  } else {
+    // sensores discordam: robô não estava centrado. Mantém o valor configurado e avisa.
+    Serial.println("Aviso: sensores discordam ao ligar. Usando linhaPretaEhHigh configurado.");
+    for (int i = 0; i < 6; i++) { digitalWrite(LED, i % 2); delay(150); }
+  }
+}
 
-void loop() {
+// ===================== MOTORES =====================
+void mover(int velEsq, int velDir) {
+  velEsq = constrain(velEsq, -255, 255);
+  velDir = constrain(velDir, -255, 255);
+  motorEsq.setSpeed(abs(velEsq));
+  motorDir.setSpeed(abs(velDir));
+ motorEsq.run(velEsq == 0 ? RELEASE : (velEsq > 0 ? BACKWARD : FORWARD));
+motorDir.run(velDir == 0 ? RELEASE : (velDir > 0 ? FORWARD : BACKWARD));
+}
+
+// ===================== DECISÃO =====================
+// Lê os sensores e decide as velocidades. Usada na corrida e no teste de reação.
+// Devolve o nome da decisão (para o Serial).
+const char* decidir(int &velEsq, int &velDir) {
   bool esq = naLinha(sensorEsq);
   bool dir = naLinha(sensorDir);
+  unsigned long agora = millis();
 
-  if (esq && !dir)       { ultimoLado = -1; mover(0, velocidadeCurva); }   // curva suave p/ esquerda
-  else if (!esq && dir)  { ultimoLado = +1; mover(velocidadeCurva, 0); }   // curva suave p/ direita
-  else if (esq && dir)   { mover(velocidadeReta, velocidadeReta); }        // centrado na linha
-  else {                                                                  // perdeu a linha
-    if (ultimoLado < 0)      mover(-velocidadeCurva, velocidadeCurva);    // gira para onde ela sumiu
-    else if (ultimoLado > 0) mover(velocidadeCurva, -velocidadeCurva);
-    else                     mover(velocidadeReta, velocidadeReta);
+  digitalWrite(LED, esq || dir);
+  if (esq) ultimoPretoEsq = agora;
+  if (dir) ultimoPretoDir = agora;
+  if (esq || dir) ultimoVisto = agora;
+
+  if (esq && dir) {                                   // centrado
+    inicioCorrecao = 0;
+    if (inicioCentrado == 0) inicioCentrado = agora;
+    // turbo: em reta longa acelera aos poucos até velocidadeMax
+    // +1 a cada 10 ms (de 110 a 150 leva ~0,4 s)
+    if (agora - inicioCentrado > tempoTurbo && velocidadeAtual < velocidadeMax && agora - ultimoTurbo >= 10) {
+      velocidadeAtual++;
+      ultimoTurbo = agora;
+    }
+    velEsq = velDir = velocidadeAtual;
+    return "CENTRADO";
   }
+
+  inicioCentrado = 0;
+  velocidadeAtual = velocidadeReta;                   // qualquer desvio desliga o turbo
+
+  if (esq != dir) {                                   // um sensor fora: corrige
+    int lado = esq ? -1 : +1;
+    if (inicioCorrecao == 0 || lado != ultimoLado) inicioCorrecao = agora;
+    ultimoLado = lado;
+    bool forte = agora - inicioCorrecao > tempoCorrecaoForte;
+    int dentro = forte ? -velocidadeForte : 0;
+    if (lado < 0) { velEsq = dentro; velDir = velocidadeCurva; return forte ? "ESQUERDA FORTE" : "ESQUERDA"; }
+    else          { velEsq = velocidadeCurva; velDir = dentro; return forte ? "DIREITA FORTE" : "DIREITA"; }
+  }
+
+  // os dois no branco: perdeu a linha
+  inicioCorrecao = 0;
+  if (agora - ultimoVisto > tempoFimLinha) { parado = true; velEsq = velDir = 0; return "PERDIDO (PARADO)"; }
+
+  if (ultimoPretoEsq > ultimoPretoDir)      ultimoLado = -1;   // quem viu preto por último
+  else if (ultimoPretoDir > ultimoPretoEsq) ultimoLado = +1;
+
+  if (ultimoLado < 0) { velEsq = -velocidadeCurva; velDir = velocidadeCurva; return "PROCURANDO ESQ"; }
+  if (ultimoLado > 0) { velEsq = velocidadeCurva; velDir = -velocidadeCurva; return "PROCURANDO DIR"; }
+  velEsq = velDir = velocidadeReta;
+  return "PROCURANDO RETO";
+}
+
+// ===================== TESTES =====================
+void testeSensores() {
+  Serial.println("TESTE DE SENSORES (motores parados)");
+  Serial.println("Esq(A3)  valor | Dir(A2)  valor");
+  while (true) {
+    bool e = naLinha(sensorEsq), d = naLinha(sensorDir);
+    digitalWrite(LED, e || d);
+    Serial.print(e ? "PRETO " : "branco"); Serial.print("  ");
+    Serial.print(analogRead(sensorEsq));   Serial.print("  |  ");
+    Serial.print(d ? "PRETO " : "branco"); Serial.print("  ");
+    Serial.println(analogRead(sensorDir));
+    delay(200);
+  }
+}
+
+void testeMotores() {
+  Serial.println("TESTE DE MOTORES - deixe as rodas no ar");
+  delay(2000);
+  while (true) {
+    Serial.println("Esquerdo FRENTE"); mover(150, 0);    delay(1500);
+    Serial.println("Esquerdo TRAS");   mover(-150, 0);   delay(1500);
+    Serial.println("Direito FRENTE");  mover(0, 150);    delay(1500);
+    Serial.println("Direito TRAS");    mover(0, -150);   delay(1500);
+    Serial.println("Os dois FRENTE");  mover(150, 150);  delay(1500);
+    mover(0, 0); Serial.println("--- repetindo ---"); delay(2000);
+  }
+}
+
+void testeReacao() {
+  Serial.println("TESTE DE REACAO - robo suspenso, passe papel preto e branco nos sensores");
+  while (true) {
+    int ve, vd;
+    const char* acao = decidir(ve, vd);
+    mover(ve / 2, vd / 2);                     // metade da força, só para ver o sentido
+    Serial.print(acao); Serial.print("   esq="); Serial.print(ve);
+    Serial.print("  dir="); Serial.println(vd);
+    delay(100);
+  }
+}
+
+// ===================== PROGRAMA =====================
+void setup() {
+  Serial.begin(9600);
+  pinMode(sensorEsq, INPUT);
+  pinMode(sensorDir, INPUT);
+  pinMode(LED, OUTPUT);
+  mover(0, 0);
+
+  if (MODO == 1) testeSensores();
+  if (MODO == 2) testeMotores();
+  if (MODO == 3) testeReacao();               // usa o linhaPretaEhHigh configurado
+  if (detectarPolaridade) descobrirPolaridade();
+
+  // CORRIDA: LED pisca durante a espera da largada
+  unsigned long t0 = millis();
+  while (millis() - t0 < esperaLargada) { digitalWrite(LED, (millis() / 250) % 2); }
+  for (int v = 60; v <= velocidadeReta; v += 10) { mover(v, v); delay(30); }   // partida suave
+  ultimoVisto = millis();
+}
+
+void loop() {
+  if (parado) { mover(0, 0); digitalWrite(LED, (millis() / 1000) % 2); return; }
+
+  int ve, vd;
+  decidir(ve, vd);
+  mover(ve, vd);
 }
